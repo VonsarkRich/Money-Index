@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Мои финансы</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-secondary-bg-color,#f1f2f6);--card:var(--tg-theme-bg-color,#fff);--text:var(--tg-theme-text-color,#14161a);--hint:var(--tg-theme-hint-color,#858b96);--accent:var(--tg-theme-button-color,#2f7cf6);--on:var(--tg-theme-button-text-color,#fff);--plus:#1ea362;--minus:#e0484d}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font:15px/1.4 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);padding:12px 12px 96px}
+h2{font-size:13px;color:var(--hint);text-transform:uppercase;margin:18px 4px 8px;display:flex;justify-content:space-between;align-items:center}
+h2 button{color:var(--accent);font-size:14px;text-transform:none}
+button,input,select{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer}
+.card{background:var(--card);border-radius:16px;overflow:hidden}
+.hero{padding:18px}.hero b{display:block;font-size:30px;margin:2px 0}
+.hint{color:var(--hint);font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.grid .card{padding:12px}.grid b{display:block;font-size:17px;overflow-wrap:anywhere}
+.row{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;text-align:left;border-bottom:1px solid var(--bg)}
+.row>span:first-child{min-width:0;overflow-wrap:anywhere}.row b{white-space:nowrap}
+.plus{color:var(--plus)}.minus{color:var(--minus)}
+.bar{height:6px;border-radius:3px;background:var(--bg);margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.block{display:block;width:100%;padding:12px 14px;text-align:left;border-bottom:1px solid var(--bg)}
+.line{display:flex;justify-content:space-between;gap:10px}
+.empty{padding:18px;text-align:center;color:var(--hint)}
+.month{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.month button{padding:8px 18px;font-size:20px;color:var(--accent)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:1;font-size:11px;color:var(--hint)}nav button span{display:block;font-size:20px}nav button.on{color:var(--accent)}
+.fab{position:fixed;right:16px;bottom:78px;width:54px;height:54px;border-radius:50%;background:var(--accent);color:var(--on);font-size:28px;box-shadow:0 4px 14px #0004}
+.back{position:fixed;inset:0;background:#0007;display:flex;align-items:flex-end;z-index:5}
+.sheet{background:var(--card);width:100%;max-height:92vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px 28px}
+label{display:block;font-size:13px;color:var(--hint);margin-top:12px}
+.sheet input,.sheet select,textarea{display:block;width:100%;margin-top:4px;padding:11px;border-radius:10px;background:var(--bg);color:var(--text);font-size:16px}
+textarea{border:0;height:120px;font-size:12px}
+.btn{display:block;width:100%;margin-top:14px;padding:13px;border-radius:12px;background:var(--accent);color:var(--on);font-weight:600;text-align:center}
+.btn.sub{background:var(--bg);color:var(--text)}.btn.del{background:none;color:var(--minus)}
+#warn{color:var(--minus);font-size:13px;margin-bottom:8px}
+</style>
+</head>
+<body>
+<div id="warn"></div>
+<main id="app"><div class="empty">Загрузка…</div></main>
+<button class="fab" id="fab" aria-label="Добавить операцию">+</button>
+<nav id="nav"></nav>
+<div id="modal"></div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+const cloud = tg && tg.initData && tg.isVersionAtLeast && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
+const LS = 'fin-data';
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+const fresh = () => ({
+  t: 0, cur: 'UZS', rate: 12000,
+  accounts: [{id:'cash',name:'Наличные',cur:'UZS',start:0},{id:'card',name:'Карта',cur:'UZS',start:0},{id:'usd',name:'Доллары',cur:'USD',start:0}],
+  ops: [], goals: [], debts: [],
+  cats: { out: ['Еда','Транспорт','Жильё','Связь','Здоровье','Одежда','Развлечения','Другое'], in: ['Зарплата','Подработка','Подарок','Другое'] }
+});
+let S = fresh(), tab = 'home', month = today().slice(0,7), slot = 'a';
+
+/* ---------- хранение: телефон + облако Telegram ---------- */
+const call = (fn, ...a) => new Promise((ok, no) => cloud[fn](...a, (e, r) => e ? no(e) : ok(r)));
+const warn = m => document.getElementById('warn').textContent = m;
+function readLocal(){ try { return JSON.parse(localStorage.getItem(LS)); } catch(e) { return null; } }
+async function load(){
+  const local = readLocal(); let remote = null;
+  if (cloud) try {
+    const meta = await call('getItem','meta');
+    if (meta) {
+      const m = JSON.parse(meta); slot = m.slot;
+      const keys = Array.from({length:m.n}, (_,i) => slot + i);
+      const parts = await call('getItems', keys);
+      remote = JSON.parse(keys.map(k => parts[k]).join(''));
+    }
+  } catch(e) { warn('Облако Telegram недоступно, показаны данные с этого устройства.'); }
+  const best = [local, remote].filter(Boolean).sort((a,b) => b.t - a.t)[0];
+  if (best) S = Object.assign(fresh(), best);
+}
+let queue = Promise.resolve();
+function save(){
+  S.t = Date.now(); const json = JSON.stringify(S);
+  let localOk = true;
+  try { localStorage.setItem(LS, json); } catch(e) { localOk = false; }
+  if (!cloud) { if (!localOk) warn('Не удалось сохранить данные! Сделайте резервную копию.'); return; }
+  queue = queue.then(async () => {
+    const next = slot === 'a' ? 'b' : 'a', n = Math.ceil(json.length / 4000);
+    if (n > 500) throw new Error('full');
+    for (let i = 0; i < n; i++) await call('setItem', next + i, json.slice(i*4000, (i+1)*4000));
+    await call('setItem', 'meta', JSON.stringify({slot: next, n}));
+    slot = next; warn('');
+  }).catch(() => warn('Не сохранилось в облаке Telegram. Данные есть только на этом устройстве.'));
+}
+
+/* ---------- расчёты ---------- */
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const conv = (v, from, to = S.cur) => from === to ? v : from === 'USD' ? v * S.rate : v / S.rate;
+const fmt = (v, c = S.cur) => { const r = Math.round(v*100)/100 || 0; const n = r.toLocaleString('ru-RU', {maximumFractionDigits: 2}); return c === 'USD' ? '$' + n : n + ' сум'; };
+const acc = id => S.accounts.find(a => a.id === id);
+const balance = a => S.ops.reduce((s,o) => {
+  if (o.acc === a.id) s += o.type === 'in' ? o.sum : -o.sum;
+  if (o.type === 'move' && o.to === a.id) s += o.got;
+  return s;
+}, a.start);
+const money = () => S.accounts.reduce((s,a) => s + conv(balance(a), a.cur), 0);
+const debtSum = dir => S.debts.filter(d => d.dir === dir).reduce((s,d) => s + conv(d.sum, d.cur), 0);
+const monthOps = m => S.ops.filter(o => o.date.startsWith(m));
+const total = (ops, type) => ops.filter(o => o.type === type).reduce((s,o) => s + conv(o.sum, acc(o.acc).cur), 0);
+const shift = (m, n) => { const [y,mo] = m.split('-').map(Number); const d = new Date(Date.UTC(y, mo-1+n, 1)); return d.toISOString().slice(0,7); };
+const monthName = m => new Date(m + '-15').toLocaleDateString('ru-RU', {month:'long', year:'numeric'});
+
+/* ---------- экраны ---------- */
+const list = (items, empty) => `<div class="card">${items.join('') || `<div class="empty">${empty}</div>`}</div>`;
+const head = (t, act) => `<h2>${t}${act ? `<button data-a="${act}">+ Добавить</button>` : ''}</h2>`;
+const bar = p => `<div class="bar"><i style="width:${Math.max(0,Math.min(100,p))}%"></i></div>`;
+function opRow(o){
+  const a = acc(o.acc), move = o.type === 'move';
+  const title = move ? `${a.name} → ${acc(o.to).name}` : o.cat;
+  return `<button class="row" data-a="op" data-id="${o.id}"><span>${esc(title)}<div class="hint">${o.date.split('-').reverse().join('.')}${move?'':' · '+esc(a.name)}${o.note?' · '+esc(o.note):''}</div></span><b class="${move?'':o.type==='in'?'plus':'minus'}">${move?'':o.type==='in'?'+':'−'}${fmt(o.sum,a.cur)}</b></button>`;
+}
+const sorted = ops => [...ops].sort((a,b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+function goalRow(g){
+  const p = g.target ? g.saved / g.target * 100 : 0, left = Math.max(0, g.target - g.saved);
+  let plan = left ? 'Осталось ' + fmt(left, g.cur) : 'Цель достигнута 🎉';
+  if (left && g.date) {
+    const now = today();
+    if (g.date < now) plan += ' · срок прошёл';
+    else { const months = Math.max(1, (new Date(g.date) - new Date(now)) / 2629800000); plan += ` · по ${fmt(Math.ceil(left/Math.max(1,Math.ceil(months))), g.cur)} в месяц`; }
+  }
+  return `<button class="block" data-a="goal" data-id="${g.id}"><div class="line"><span>${esc(g.name)}</span><b>${Math.floor(p)}%</b></div>${bar(p)}<div class="hint">${fmt(g.saved,g.cur)} из ${fmt(g.target,g.cur)}<br>${plan}</div></button>`;
+}
+const monthNav = () => `<div class="month"><button data-a="prev">‹</button><b>${monthName(month)}</b><button data-a="next">›</button></div>`;
+const views = {
+  home(){
+    const ops = monthOps(today().slice(0,7)), i = total(ops,'in'), o = total(ops,'out');
+    const cap = money() + debtSum('owed') - debtSum('owe');
+    return `<div class="card hero"><span class="hint">Мой капитал</span><b>${fmt(cap)}</b><span class="hint">деньги ${fmt(money())} + мне должны ${fmt(debtSum('owed'))} − мои долги ${fmt(debtSum('owe'))}</span></div>
+    <div class="grid"><div class="card"><span class="hint">Доходы за месяц</span><b class="plus">${fmt(i)}</b></div><div class="card"><span class="hint">Расходы за месяц</span><b class="minus">${fmt(o)}</b></div></div>
+    ${head('Счета','account')}${list(S.accounts.map(a => `<button class="row" data-a="account" data-id="${a.id}"><span>${esc(a.name)}</span><b>${fmt(balance(a),a.cur)}</b></button>`), 'Нет счетов')}
+    ${head('Долги','debt')}${list(S.debts.map(d => `<button class="row" data-a="debt" data-id="${d.id}"><span>${esc(d.name)}<div class="hint">${d.dir==='owe'?'я должен':'мне должны'}</div></span><b class="${d.dir==='owe'?'minus':'plus'}">${fmt(d.sum,d.cur)}</b></button>`), 'Долгов нет')}
+    ${head('Последние операции')}${list(sorted(S.ops).slice(0,5).map(opRow), 'Нажмите +, чтобы записать первую операцию')}`;
+  },
+  ops(){ return monthNav() + list(sorted(monthOps(month)).map(opRow), 'В этом месяце операций нет'); },
+  goals(){ return head('Мои цели','goal') + list(S.goals.map(goalRow), 'Добавьте первую цель: машина, квартира, подушка безопасности'); },
+  stats(){
+    const ops = monthOps(month), i = total(ops,'in'), o = total(ops,'out'), by = {};
+    ops.filter(x => x.type === 'out').forEach(x => by[x.cat] = (by[x.cat]||0) + conv(x.sum, acc(x.acc).cur));
+    const months = Array.from({length:6}, (_,k) => shift(month, -k));
+    return `${monthNav()}<div class="grid"><div class="card"><span class="hint">Остаток за месяц</span><b class="${i-o<0?'minus':'plus'}">${fmt(i-o)}</b></div><div class="card"><span class="hint">Отложено от дохода</span><b>${i ? Math.round((i-o)/i*100)+'%' : '—'}</b></div></div>
+    ${head('Куда уходят деньги')}${list(Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([c,v]) => `<div class="block"><div class="line"><span>${esc(c)}</span><b>${fmt(v)}</b></div>${bar(v/o*100)}<div class="hint">${Math.round(v/o*100)}%</div></div>`), 'Расходов нет')}
+    ${head('За 6 месяцев')}${list(months.map(m => `<div class="row"><span>${monthName(m)}</span><span><b class="plus">+${fmt(total(monthOps(m),'in'))}</b><br><b class="minus">−${fmt(total(monthOps(m),'out'))}</b></span></div>`), '')}`;
+  },
+  settings(){
+    return `${head('Настройки')}${list([
+      `<button class="row" data-a="currency"><span>Основная валюта и курс</span><b>${S.cur==='USD'?'$':'сум'} · ${fmt(S.rate,'UZS')}</b></button>`,
+      `<button class="row" data-a="cats" data-id="out"><span>Категории расходов</span><b>›</b></button>`,
+      `<button class="row" data-a="cats" data-id="in"><span>Категории доходов</span><b>›</b></button>`,
+      `<button class="row" data-a="backup"><span>Резервная копия и восстановление</span><b>›</b></button>`,
+      `<button class="row" data-a="wipe"><span class="minus">Удалить все данные</span></button>`])}`;
+  }
+};
+const TABS = [['home','🏠','Главная'],['ops','📋','Операции'],['goals','🎯','Цели'],['stats','📊','Анализ'],['settings','⚙️','Ещё']];
+function render(){
+  document.getElementById('app').innerHTML = views[tab]();
+  document.getElementById('nav').innerHTML = TABS.map(([k,i,n]) => `<button data-a="tab" data-id="${k}" class="${tab===k?'on':''}"><span>${i}</span>${n}</button>`).join('');
+}
+
+/* ---------- формы ---------- */
+const modal = document.getElementById('modal');
+const close = () => { modal.innerHTML = ''; tg && tg.BackButton && tg.BackButton.hide(); };
+function sheet(html){
+  modal.innerHTML = `<div class="back"><div class="sheet">${html}<button class="btn sub" data-a="close">Закрыть</button></div></div>`;
+  tg && tg.BackButton && tg.BackButton.show();
+}
+const done = () => { save(); close(); render(); };
+const input = (n, label, val = '', type = 'text') => `<label>${label}<input name="${n}" type="${type}" value="${esc(val)}" ${type==='number'?'step="any" inputmode="decimal"':''}></label>`;
+const select = (n, label, opts, val) => `<label>${label}<select name="${n}">${opts.map(([v,t]) => `<option value="${esc(v)}" ${v===val?'selected':''}>${esc(t)}</option>`).join('')}</select></label>`;
+const CURS = [['UZS','Сум'],['USD','Доллар']];
+function form(title, fields, onSave, onDelete){
+  sheet(`<h3>${title}</h3><form novalidate>${fields}<div id="err" class="minus"></div><button class="btn">Сохранить</button></form>${onDelete?'<button class="btn del" id="del">Удалить</button>':''}`);
+  const f = modal.querySelector('form');
+  f.onsubmit = e => { e.preventDefault(); const err = onSave(Object.fromEntries(new FormData(f))); if (err) modal.querySelector('#err').textContent = err; else done(); };
+  if (onDelete) modal.querySelector('#del').onclick = () => ask('Удалить без возможности восстановления?', () => { const err = onDelete(); if (err) info(err); else done(); });
+  return f;
+}
+function ask(text, yes){
+  sheet(`<h3>${text}</h3><button class="btn" id="yes">Да</button>`);
+  modal.querySelector('#yes').onclick = yes;
+}
+const info = text => sheet(`<h3>${text}</h3>`);
+const upsert = (arr, item) => { const i = arr.findIndex(x => x.id === item.id); i < 0 ? arr.push(item) : arr[i] = item; };
+const remove = (key, id) => { S[key] = S[key].filter(x => x.id !== id); };
+const num = v => Number(String(v).replace(',', '.'));
+
+function opForm(id, type){
+  if (!S.accounts.length) return info('Сначала добавьте счёт на главной.');
+  const old = S.ops.find(o => o.id === id);
+  const o = old || {type: type || 'out', sum:'', acc:S.accounts[0].id, date:today(), note:''};
+  const t = type || o.type;
+  const accs = S.accounts.map(a => [a.id, `${a.name} (${a.cur})`]);
+  const cats = t === 'move' ? [] : [...S.cats[t]];
+  if (o.cat && o.type === t && !cats.includes(o.cat)) cats.push(o.cat);
+  const f = form(old ? 'Изменить операцию' : 'Новая операция',
+    select('type','Тип',[['out','Расход'],['in','Доход'],['move','Перевод между счетами']], t) +
+    input('sum','Сумма (в валюте счёта)', o.sum, 'number') +
+    select('acc', t==='move'?'Откуда':'Счёт', accs, o.acc) +
+    (t === 'move'
+      ? select('to','Куда', accs, o.to || (S.accounts[1]||S.accounts[0]).id) + input('got','Сколько пришло (если валюта другая; пусто = по курсу)', o.got ?? '', 'number')
+      : select('cat','Категория', cats.map(c => [c,c]), o.cat)) +
+    input('date','Дата', o.date, 'date') + input('note','Комментарий', o.note),
+    d => {
+      const sum = num(d.sum);
+      if (!(sum > 0)) return 'Введите сумму больше нуля';
+      if (!d.date) return 'Укажите дату';
+      const item = {id: old ? old.id : uid(), type:d.type, sum, acc:d.acc, date:d.date, note:d.note.trim()};
+      if (d.type === 'move') {
+        if (d.to === d.acc) return 'Выберите разные счета';
+        item.to = d.to;
+        const auto = conv(sum, acc(d.acc).cur, acc(d.to).cur);
+        item.got = acc(d.acc).cur !== acc(d.to).cur && num(d.got) > 0 ? num(d.got) : auto;
+      } else item.cat = d.cat || 'Другое';
+      upsert(S.ops, item);
+    }, old && (() => remove('ops', old.id)));
+  f.elements.type.onchange = e => {
+    const keep = Object.fromEntries(new FormData(f));
+    opForm(id, e.target.value);
+    const nf = modal.querySelector('form');
+    ['sum','acc','date','note'].forEach(k => nf.elements[k].value = keep[k]);
+  };
+}
+function accountForm(id){
+  const old = acc(id), a = old || {name:'', cur:'UZS', start:0};
+  const used = old && S.ops.some(o => o.acc === id || o.to === id);
+  form(old ? 'Изменить счёт' : 'Новый счёт',
+    input('name','Название', a.name) + (used ? '' : select('cur','Валюта', CURS, a.cur)) +
+    input('bal','Сколько сейчас на счёте', old ? balance(old) : '', 'number'),
+    d => {
+      if (!d.name.trim()) return 'Введите название';
+      const start = old ? old.start + (num(d.bal) - balance(old)) : num(d.bal);
+      upsert(S.accounts, {id: old ? old.id : uid(), name:d.name.trim(), cur: used ? old.cur : d.cur, start});
+    }, old && (() => used ? 'На этом счёте есть операции. Сначала удалите или перенесите их.' : remove('accounts', id)));
+}
+function goalForm(id){
+  const old = S.goals.find(g => g.id === id), g = old || {name:'', cur:S.cur, target:'', saved:0, date:''};
+  form(old ? 'Изменить цель' : 'Новая цель',
+    input('name','Цель', g.name) + select('cur','Валюта', CURS, g.cur) + input('target','Нужная сумма', g.target, 'number') +
+    input('saved','Уже накоплено', g.saved, 'number') + input('date','Срок (необязательно)', g.date, 'date'),
+    d => {
+      if (!d.name.trim() || !(num(d.target) > 0)) return 'Нужны название и сумма';
+      upsert(S.goals, {id: old ? old.id : uid(), name:d.name.trim(), cur:d.cur, target:num(d.target), saved:num(d.saved), date:d.date});
+    }, old && (() => remove('goals', id)));
+}
+function debtForm(id){
+  const old = S.debts.find(x => x.id === id), x = old || {name:'', dir:'owe', cur:S.cur, sum:''};
+  form(old ? 'Изменить долг' : 'Новый долг',
+    select('dir','Кто должен',[['owe','Я должен'],['owed','Мне должны']], x.dir) + input('name','Кому / кто', x.name) +
+    select('cur','Валюта', CURS, x.cur) + input('sum','Остаток долга', x.sum, 'number') +
+    '<div class="hint">При выдаче или возврате денег поправьте и баланс счёта.</div>',
+    d => {
+      if (!d.name.trim() || !(num(d.sum) > 0)) return 'Нужны имя и сумма';
+      upsert(S.debts, {id: old ? old.id : uid(), dir:d.dir, name:d.name.trim(), cur:d.cur, sum:num(d.sum)});
+    }, old && (() => remove('debts', id)));
+}
+function currencyForm(){
+  form('Валюта', select('cur','Показывать итоги в', CURS, S.cur) + input('rate','Курс: сколько сум за 1 $ (обновляйте вручную)', S.rate, 'number'),
+    d => { if (!(num(d.rate) > 0)) return 'Введите курс'; S.cur = d.cur; S.rate = num(d.rate); });
+}
+function catsForm(type){
+  sheet(`<h3>Категории ${type==='out'?'расходов':'доходов'}</h3>${S.cats[type].map((c,i) => `<button class="row" data-a="cat" data-id="${type}:${i}"><span>${esc(c)}</span><b>›</b></button>`).join('')}<button class="btn" data-a="cat" data-id="${type}:-1">+ Добавить</button>`);
+}
+function catForm(key){
+  const [type, i] = key.split(':'), old = S.cats[type][+i];
+  form('Категория', input('name','Название', old || ''), d => {
+    const name = d.name.trim();
+    if (!name) return 'Введите название';
+    if (name !== old && S.cats[type].includes(name)) return 'Такая категория уже есть';
+    if (old) { S.cats[type][+i] = name; S.ops.forEach(o => { if (o.type === type && o.cat === old) o.cat = name; }); }
+    else S.cats[type].push(name);
+  }, old && (() => { S.cats[type].splice(+i, 1); }));
+}
+function backup(){
+  sheet(`<h3>Резервная копия</h3><label>Скопируйте этот текст и сохраните, например, в «Избранном»<textarea id="out" readonly></textarea></label><button class="btn" id="copy">Скопировать</button><label>Восстановление: вставьте сохранённый текст<textarea id="inp"></textarea></label><button class="btn sub" id="restore">Восстановить</button><div id="err" class="minus"></div>`);
+  const out = modal.querySelector('#out'); out.value = JSON.stringify(S);
+  modal.querySelector('#copy').onclick = e => { out.select(); document.execCommand('copy'); navigator.clipboard && navigator.clipboard.writeText(out.value).catch(()=>{}); e.target.textContent = 'Скопировано'; };
+  modal.querySelector('#restore').onclick = () => {
+    let d;
+    try {
+      d = JSON.parse(modal.querySelector('#inp').value);
+      const ids = new Set(d.accounts.map(a => a.id));
+      if (![d.ops,d.goals,d.debts,d.cats.in,d.cats.out].every(Array.isArray) || !d.ops.every(o => ids.has(o.acc) && (o.type !== 'move' || ids.has(o.to)))) throw 0;
+      // id попадают в HTML, поэтому допускаем только безопасные
+      if (![...d.accounts,...d.ops,...d.goals,...d.debts].every(x => /^[a-z0-9]+$/.test(x.id)) || !d.ops.every(o => /^\d{4}-\d\d-\d\d$/.test(o.date))) throw 0;
+    } catch(e) { modal.querySelector('#err').textContent = 'Это не похоже на резервную копию'; return; }
+    ask('Заменить все текущие данные?', () => { S = Object.assign(fresh(), d); done(); });
+  };
+}
+
+document.addEventListener('click', e => {
+  if (e.target.classList.contains('back')) return close();
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  const {a, id} = b.dataset;
+  const acts = {
+    tab(){ tab = id; month = today().slice(0,7); render(); window.scrollTo(0,0); },
+    prev(){ month = shift(month,-1); render(); }, next(){ month = shift(month,1); render(); },
+    op(){ opForm(id); }, account(){ accountForm(id); }, goal(){ goalForm(id); }, debt(){ debtForm(id); },
+    currency: currencyForm, cats(){ catsForm(id); }, cat(){ catForm(id); }, backup, close,
+    wipe(){ ask('Удалить ВСЕ данные?', () => { S = fresh(); done(); }); }
+  };
+  acts[a]();
+});
+document.getElementById('fab').onclick = () => opForm();
+if (tg) { tg.ready(); tg.expand(); tg.BackButton && tg.BackButton.onClick(close); }
+load().then(render);
+</script>
+</body>
+</html>
